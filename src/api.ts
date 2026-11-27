@@ -52,9 +52,12 @@ function parseText(v: unknown): string {
 
 async function run(env: Env, text: string, markets: Market[]) {
   const entries = await loadEntries(env.DB);
-  const items = parseList(text).slice(0, MAX_ITEMS);
+  const items = parseList(text);
+  const wasTruncated = items.length > MAX_ITEMS;
+  if (wasTruncated) items.splice(MAX_ITEMS);
   if (!items.length) throw new HttpError(400, "No ingredients found in the text.");
-  return evaluate(items, entries, markets);
+  const result = evaluate(items, entries, markets);
+  return { ...result, truncated: wasTruncated };
 }
 
 /** Stores anonymous counts only: never the ingredient text. */
@@ -87,17 +90,17 @@ async function check(req: Request, env: Env): Promise<Response> {
   const body = await readBody(req);
   const markets = parseMarkets(body);
   const text = parseText(body.ingredients);
-  const { results, summary } = await run(env, text, markets);
+  const { results, summary, truncated } = await run(env, text, markets);
   await recordStats(env, results, summary);
   let report: { id: string } | undefined;
   if (body.save === true) {
     const title = typeof body.title === "string" && body.title.trim() ? body.title.trim().slice(0, 80) : "Untitled check";
     const id = newId();
     await env.DB.prepare("INSERT INTO reports (id, title, ingredients, payload) VALUES (?, ?, ?, ?)")
-      .bind(id, title, text, JSON.stringify({ markets, summary, results })).run();
+      .bind(id, title, text, JSON.stringify({ markets, summary, results, truncated })).run();
     report = { id };
   }
-  return json({ markets, summary, results, report });
+  return json({ markets, summary, results, report, truncated });
 }
 
 async function batch(req: Request, env: Env): Promise<Response> {
@@ -110,7 +113,9 @@ async function batch(req: Request, env: Env): Promise<Response> {
   const stats: D1PreparedStatement[] = [];
   for (const row of body.rows as { name?: unknown; ingredients?: unknown }[]) {
     const text = parseText(row?.ingredients);
-    const items = parseList(text).slice(0, MAX_ITEMS);
+    const items = parseList(text);
+    const wasTruncated = items.length > MAX_ITEMS;
+    if (wasTruncated) items.splice(MAX_ITEMS);
     if (!items.length) continue;
     const { results, summary } = evaluate(items, entries, markets);
     out.push({
@@ -119,6 +124,7 @@ async function batch(req: Request, env: Env): Promise<Response> {
       flagged: results
         .filter((r) => markets.some((m) => r.rules[m].status !== "approved"))
         .map((r) => ({ name: r.name, eNumber: r.eNumber, EU: r.rules.EU.status, US: r.rules.US.status })),
+      truncated: wasTruncated,
     });
     for (const [market, s] of Object.entries(summary)) {
       stats.push(

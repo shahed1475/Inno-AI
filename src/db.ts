@@ -52,15 +52,106 @@ export function ensureSchema(db: D1Database): Promise<void> {
   return ready;
 }
 
+/** EU rule row from the database. */
+export interface EuRuleRow {
+  ingredient_id: number;
+  market: Market;
+  status: Status;
+  note: string;
+  limit_value: number | null;
+  limit_unit: string | null;
+  legislation_short: string | null;
+  legislation_oj_ref: string | null;
+  application_date: string | null;
+  fip_url: string | null;
+  food_category: string | null;
+  restriction_type: string | null;
+}
+
 export async function loadEntries(db: D1Database): Promise<Entry[]> {
-  const [ing, rules, subs] = await db.batch([
+  // Load base ingredients
+  const [ingStmt, rulesStmt, subsStmt] = await db.batch([
     db.prepare("SELECT id, name, e_number, category, aliases FROM ingredients ORDER BY name"),
     db.prepare("SELECT ingredient_id, market, status, note FROM rules"),
     db.prepare("SELECT ingredient_id, substitute FROM substitutes"),
   ]);
+
+  const ingredients = ingStmt.results as never as { id: number; name: string; e_number: string | null; category: string; aliases: string }[];
+  const rules = rulesStmt.results as never as { ingredient_id: number; market: Market; status: Status; note: string }[];
+  const subs = subsStmt.results as never as { ingredient_id: number; substitute: string }[];
+
+  // Load EU rules by joining eu_rules.name_norm or eu_rules.e_norm or eu_rules.e_code with ingredient names
+  // This query finds all EU rules for ingredients we have in our dataset
+  const euRulesResult = await db
+    .prepare(
+      `SELECT 
+        i.id AS ingredient_id,
+        er.restriction_type,
+        er.restriction_value AS limit_value,
+        er.restriction_unit,
+        er.legislation_short,
+        er.legislation_oj_ref,
+        er.application_date,
+        er.fip_url,
+        er.food_category,
+        er.restriction_comment AS note
+      FROM ingredients i
+      LEFT JOIN eu_rules er ON er.name_norm = lower(i.name) OR er.e_norm = lower(i.e_number) OR er.e_code = i.e_number`,
+    )
+    .all();
+
+  // Build EU rules map aggregated by ingredient
+  const euRulesByIngredient: Record<number, { status: Status; note: string }> = {};
+
+  for (const r of euRulesResult.results ?? []) {
+    const ingredientId = r.ingredient_id as number;
+    if (!ingredientId) continue;
+
+    const restrictionType = r.restriction_type as string | null;
+    const limitValue = r.limit_value as number | null;
+    const limitUnit = r.restriction_unit as string | null;
+
+    // Derive status from EU rule data
+    // - restriction_type = "ML" → restricted
+    // - restriction_type = "quantum satis" → approved
+    // - restriction_type = null → banned (explicitly not authorised)
+    let status: Status = "banned";
+    let note = "";
+    if (restrictionType === "ML" && limitValue && limitUnit) {
+      status = "restricted";
+      note = `Maximum level: ${limitValue} ${limitUnit}`;
+    } else if (restrictionType === "quantum satis") {
+      status = "approved";
+      note = "Allowed at any level (quantum satis)";
+    }
+
+    // If we already have a rule for this ingredient, keep the more restrictive status
+    if (euRulesByIngredient[ingredientId]) {
+      const existing = euRulesByIngredient[ingredientId];
+      // Banned overrides everything
+      if (status === "banned") {
+        euRulesByIngredient[ingredientId] = { status, note };
+      } else if (existing.status === "banned") {
+        // Keep banned
+      } else if (status === "restricted" && existing.status !== "restricted") {
+        euRulesByIngredient[ingredientId] = { status, note };
+      }
+    } else {
+      euRulesByIngredient[ingredientId] = { status, note };
+    }
+  }
+
+  // Update EU status in rules based on EU data
+  for (const r of rules) {
+    if (r.market === "EU" && euRulesByIngredient[r.ingredient_id]) {
+      r.status = euRulesByIngredient[r.ingredient_id].status;
+      r.note = euRulesByIngredient[r.ingredient_id].note;
+    }
+  }
+
   return buildEntries(
-    ing.results as never,
-    rules.results as unknown as { ingredient_id: number; market: Market; status: Status; note: string }[],
-    subs.results as never,
+    ingredients as never,
+    rules as never,
+    subs as never,
   );
 }

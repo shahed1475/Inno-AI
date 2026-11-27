@@ -33,24 +33,42 @@ export interface EuRecord {
   group_members?: string | null;
   food_category_level?: string | null;
   food_category?: string | null;
+  food_category_desc?: string | null;
   restriction_type?: string | null;
   restriction_value?: number | string | null;
   restriction_unit?: string | null;
   restriction_comment?: string | null;
+  restriction_note?: string | null;
   legislation_short?: string | null;
+  legislation_reference?: string | null;
   legislation_oj_ref?: string | null;
   legislation_application_date?: string | null;
+  legislation_entry_into_force_date?: string | null;
   fip_url?: string | null;
 }
 
 export interface EuRow {
-  row_key: string; e_code: string | null; name: string; name_norm: string;
+  row_key: string; e_code: string | null; e_norm: string | null; name: string; name_norm: string;
   synonyms: string | null; is_group: number; group_members: string | null;
-  food_category_level: string | null; food_category: string | null;
+  food_category_level: string | null; food_category: string | null; food_category_desc: string | null;
   restriction_type: string | null; restriction_value: number | null;
   restriction_unit: string | null; restriction_comment: string | null;
-  legislation_short: string | null; legislation_oj_ref: string | null;
-  application_date: string | null; fip_url: string | null;
+  legislation_short: string | null; legislation_reference: string | null;
+  legislation_oj_ref: string | null; application_date: string | null;
+  entry_into_force_date: string | null; fip_url: string | null;
+}
+
+/**
+ * E-numbers arrive as "E 102", "E102", "e-102" and "Group II". The matcher keys
+ * additives on the compact lowercase form ("e102"), so everything that joins on
+ * an E-number must use this, not the raw source text.
+ */
+export function eNorm(code: string | null | undefined): string | null {
+  if (!code) return null;
+  const compact = String(code).toLowerCase().replace(/[\s.\-]/g, "");
+  if (!compact) return null;
+  const m = compact.match(/^e(\d{3,4}[a-z]?)$/);
+  return m ? "e" + m[1] : compact;
 }
 
 /** FNV-1a. Small, synchronous and stable, which is what a row key needs. */
@@ -92,10 +110,12 @@ export function toRow(rec: EuRecord): EuRow | null {
   const parts = [
     rec.policy_item_code ?? "", rec.food_category_level ?? "", rec.restriction_type ?? "",
     String(rec.restriction_value ?? ""), rec.restriction_comment ?? "", rec.legislation_short ?? "",
+    rec.legislation_application_date ?? "",
   ].join("|");
   return {
     row_key: fnv1a(parts),
     e_code: clean(rec.additive_e_code),
+    e_norm: eNorm(clean(rec.additive_e_code)),
     name,
     name_norm: name.toLowerCase(),
     synonyms: clean(rec.additive_synonyms),
@@ -103,13 +123,16 @@ export function toRow(rec: EuRecord): EuRow | null {
     group_members: clean(rec.group_members),
     food_category_level: clean(rec.food_category_level),
     food_category: clean(rec.food_category),
+    food_category_desc: clean(rec.food_category_desc),
     restriction_type: clean(rec.restriction_type),
     restriction_value: toNumber(rec.restriction_value),
     restriction_unit: clean(rec.restriction_unit),
     restriction_comment: clean(rec.restriction_comment),
     legislation_short: clean(rec.legislation_short),
+    legislation_reference: clean(rec.legislation_reference),
     legislation_oj_ref: clean(rec.legislation_oj_ref),
     application_date: clean(rec.legislation_application_date),
+    entry_into_force_date: clean(rec.legislation_entry_into_force_date),
     fip_url: clean(rec.fip_url),
   };
 }
@@ -137,7 +160,7 @@ export function parseWindow(text: string): { rows: EuRow[]; consumed: number; li
   return { rows, consumed, lines, bad };
 }
 
-const INSERT = "INSERT OR REPLACE INTO eu_rules (row_key, e_code, name, name_norm, synonyms, is_group, group_members, food_category_level, food_category, restriction_type, restriction_value, restriction_unit, restriction_comment, legislation_short, legislation_oj_ref, application_date, fip_url) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
+const INSERT = "INSERT OR REPLACE INTO eu_rules (row_key, e_code, e_norm, name, name_norm, synonyms, is_group, group_members, food_category_level, food_category, food_category_desc, restriction_type, restriction_value, restriction_unit, restriction_comment, legislation_short, legislation_reference, legislation_oj_ref, application_date, entry_into_force_date, fip_url) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
 
 export interface ImportResult {
   ok: boolean; status: number; ranged: boolean; offset: number; nextOffset: number;
@@ -193,10 +216,10 @@ export async function importChunk(
       const slice = rows.slice(i, i + 50);
       await db.batch(
         slice.map((r) => db.prepare(INSERT).bind(
-          r.row_key, r.e_code, r.name, r.name_norm, r.synonyms, r.is_group, r.group_members,
-          r.food_category_level, r.food_category, r.restriction_type, r.restriction_value,
-          r.restriction_unit, r.restriction_comment, r.legislation_short, r.legislation_oj_ref,
-          r.application_date, r.fip_url)),
+          r.row_key, r.e_code, r.e_norm, r.name, r.name_norm, r.synonyms, r.is_group, r.group_members,
+          r.food_category_level, r.food_category, r.food_category_desc, r.restriction_type, r.restriction_value,
+          r.restriction_unit, r.restriction_comment, r.legislation_short, r.legislation_reference,
+          r.legislation_oj_ref, r.application_date, r.entry_into_force_date, r.fip_url)),
       );
       written += slice.length;
     }
