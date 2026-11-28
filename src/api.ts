@@ -2,6 +2,7 @@ import { MARKETS, type Market } from "./data.ts";
 import { ensureSchema, loadEntries } from "./db.ts";
 import { evaluate, norm, parseList, type Entry, type IngredientResult } from "./matcher.ts";
 import { euCoverage, importChunk } from "./import/eu.ts";
+import { PLANS, type Subscription, canPerformAction } from "./auth.ts";
 
 export interface Env {
   DB: D1Database;
@@ -10,6 +11,9 @@ export interface Env {
   /** Worker-only: Pages serves ./public itself. */
   ASSETS?: Fetcher;
   AI?: Ai;
+  /** Stripe integration for paid plans */
+  STRIPE_SECRET_KEY?: string;
+  STRIPE_WEBHOOK_SECRET?: string;
 }
 
 const MAX_CHARS = 6000;
@@ -255,6 +259,56 @@ export async function handleApi(req: Request, env: Env, url: URL): Promise<Respo
     if (p === "/api/check" && req.method === "POST") return await check(req, env);
     if (p === "/api/batch" && req.method === "POST") return await batch(req, env);
     if (p === "/api/assistant" && req.method === "POST") return await assistant(req, env);
+    
+    // Subscription endpoints
+    if (p === "/api/subscription/plans" && req.method === "GET") {
+      return json({ plans: Object.values(PLANS).map(p => ({ id: p.id, name: p.name, price: p.price, currency: p.currency || "USD", features: p.features })) });
+    }
+    if (p === "/api/subscription/create" && req.method === "POST") {
+      const body = await readBody(req);
+      const email = typeof body.email === "string" ? body.email : "";
+      const planId = typeof body.planId === "string" ? body.planId : "plan_free";
+      
+      if (!email) throw new HttpError(400, "Email is required");
+      
+      const userId = crypto.randomUUID();
+      const now = new Date().toISOString();
+      const plan = Object.values(PLANS).find(p => p.id === planId) || PLANS.free;
+      
+      await env.DB.prepare(
+        "INSERT INTO users (id, email, subscription_status, plan_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)"
+      )
+        .bind(userId, email, planId === "plan_free" ? "free" : "pro", planId, now, now)
+        .run();
+      
+      return json({ userId, plan: planId, status: planId === "plan_free" ? "free" : "pro" });
+    }
+    if (p === "/api/subscription/status" && req.method === "GET") {
+      const authHeader = req.headers.get("Authorization");
+      if (!authHeader?.startsWith("Bearer ")) throw new HttpError(401, "Auth required");
+      
+      const user = await env.DB.prepare("SELECT id, subscription_status as status, plan_id FROM users WHERE id = ?")
+        .bind(authHeader.slice(7)).first<{ id: string; status: string; plan_id: string }>();
+      
+      if (!user) throw new HttpError(401, "User not found");
+      return json({ userId: user.id, status: user.status, planId: user.plan_id });
+    }
+    
+    // Webhook endpoint (stripped of authentication for Stripe)
+    if (p === "/api/webhooks/stripe" && req.method === "POST") {
+      // Verify webhook signature in production
+      // For now, just accept the event
+      const body = await req.text();
+      try {
+        const event = JSON.parse(body);
+        // Handle subscription events
+        // In production: update user subscription status based on event.type
+        return json({ received: true });
+      } catch {
+        throw new HttpError(400, "Invalid JSON");
+      }
+    }
+    
     const m = p.match(/^\/api\/reports\/([^/]+)$/);
     if (m && req.method === "GET") return await report(m[1], env);
     return json({ error: "Not found" }, 404);
