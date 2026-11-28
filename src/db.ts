@@ -1,5 +1,5 @@
 import { DATASET_VERSION, MARKETS, SEED, type Market, type Status } from "./data.ts";
-import { SCHEMA } from "./schema.ts";
+import { SCHEMA, SAAS_SCHEMA } from "./schema.ts";
 import { buildEntries, type Entry } from "./matcher.ts";
 
 let ready: Promise<void> | null = null;
@@ -14,7 +14,7 @@ const chunk = <T>(a: T[], n: number): T[][] => {
 export function ensureSchema(db: D1Database): Promise<void> {
   if (!ready) {
     ready = (async () => {
-      await db.batch(SCHEMA.map((s) => db.prepare(s)));
+      await db.batch([...SCHEMA, ...SAAS_SCHEMA].map((s) => db.prepare(s)));
       const v = await db.prepare("SELECT value FROM meta WHERE key = 'dataset_version'").first<{ value: string }>();
       if (v?.value === DATASET_VERSION) return;
       const stmts: D1PreparedStatement[] = [];
