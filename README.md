@@ -6,6 +6,10 @@ Check food ingredient lists against **EU and US additive rules**, scan labels, g
 
 > The bundled dataset is a demonstration set of 65 additives. It is not legal or regulatory advice; verify every decision against the official EU and FDA sources.
 
+![Inno AI compliance check](demo.png)
+
+Built by [PopupGenix](https://popupgenix.com/?utm_source=github&utm_medium=inno-ai), a custom software and AI studio.
+
 ## Features
 
 | Feature | How it works |
